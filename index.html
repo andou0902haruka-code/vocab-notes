@@ -689,6 +689,7 @@
 .rv-master{display:inline-block;font-size:.72rem;font-weight:700;line-height:1.5;padding:1px 8px;margin:0 2px;border-radius:999px;
   color:#8a5a00;background:#fff3d6;border:1px solid #f0d08a;white-space:nowrap;vertical-align:middle;}
 @media (prefers-color-scheme: dark){ .rv-master{color:#ffd27a;background:#3a2f14;border-color:#6b5520;} }
+.rv-old{font-size:.82rem;font-weight:700;color:#9a5b00;background:#fff4dd;border-radius:8px;padding:6px 10px;margin-bottom:8px;}
 /* RV:CSS:END */
 </style>
 </head>
@@ -112565,7 +112566,8 @@ function weekRangeLabel(key) {
   return (a.getMonth() + 1) + '/' + a.getDate() + '〜' + (b.getMonth() + 1) + '/' + b.getDate();
 }
 const THIS_WEEK_KEY = ymd(mondayOf(new Date()));
-const TODAY_KEY = ymd(new Date());
+/* 開いたまま0時をまたいでも、答えた日が正しく数えられるよう、そのつど求める（2026-12-01） */
+function todayKey() { return ymd(new Date()); }
 function daysBetween(a, b) { return Math.round((new Date(b) - new Date(a)) / 86400000); }
 
 /* ================= 単語の付随データ ================= */
@@ -112701,6 +112703,29 @@ const RV_ENV = {
   viewed(id) { return solvedCount(id) > 0; },
   label(id) { const w = byId(id); return w ? w.word + ' … ' + (((w.senses || [])[0] || {}).ja || '') : String(id); },
   detail(id) { const w = byId(id); return w ? wordCardHtml(w) : ''; },
+  /* 別のタブが書いた記録を取り込む（保存はしない。新しいほうを採る決まりは合言葉の同期と同じ） */
+  tabKeys: [U_KEY],
+  reload() {
+    let o = null;
+    try { o = JSON.parse(localStorage.getItem(U_KEY) || 'null'); } catch (e) { o = null; }
+    if (!o) return;
+    const dels = JSON.stringify(U.dels), hadMv = !!MV_ST, hadHs = !!HS_LIST;
+    /* 同じ時刻の記録（採点の付け直しなど）は、別のタブが保存したほうが新しい */
+    ['srs', 'stats'].forEach(k => Object.keys(o[k] || {}).forEach(id => {
+      const a = U[k][id], b = o[k][id];
+      if (b && (!a || (b.last || 0) >= (a.last || 0))) U[k][id] = b;
+    }));
+    mergeRemote(o);
+    if (JSON.stringify(U.dels) !== dels) applyDels();
+    if (hadMv) mvState();
+    if (hadHs) hsList();
+  },
+  /* 別のタブ・日付の変わり目では、数と復習・テストの設定だけ描き直す（一覧の開閉や書きかけのメモを消さない） */
+  onTab() {
+    updateCounts();
+    if (currentView === 'review') renderReview();
+    if (currentView === 'test' && !document.getElementById('testSetup').hidden) renderTestSetup();
+  },
   onChange() { refreshAll(); }
 };
 /* 1回の答え合わせを記録する。pct は 100/60/0（3段階）か、⭕❌なら true/false。
@@ -112711,7 +112736,7 @@ function srsUpdate(id, correct, opt) {
   if (r.dup || (opt && opt.retry)) return r;
   const s = statOf(id), ok = pct >= 80;
   U.stats[String(id)] = { ok: s.ok + (ok ? 1 : 0), ng: s.ng + (ok ? 0 : 1), last: Date.now() };
-  U.days[TODAY_KEY] = (U.days[TODAY_KEY] || 0) + 1;
+  U.days[todayKey()] = (U.days[todayKey()] || 0) + 1;
   saveUser();
   return r;
 }
@@ -112867,18 +112892,48 @@ function rvClean(o) {
   b.mig = o.mig || 0;
   return b;
 }
+/* RV_LAST＝この画面が最後に読み書きした保存内容。いま保存されているものとちがえば、別のタブが書いている */
+var RV_LAST = null;
 function rvLoad() {
   if (RV) return RV;
-  var raw = null;
-  try { raw = JSON.parse(localStorage.getItem(rvKey()) || 'null'); } catch (e) { raw = null; }
+  var raw = null, s = null;
+  try { s = localStorage.getItem(rvKey()); raw = JSON.parse(s || 'null'); } catch (e) { raw = null; }
   RV = rvClean(raw);
+  RV_LAST = s;
   RV_ITEMS = null;
   return RV;
 }
+/* 別のタブが書いた記録を合流させる（保存はしない）。変わったら true。
+   同じ端末で2つ開くと、あとから答えたタブが開いた時点の古い写しで丸ごと上書きし、先のタブの記録が消えていた（2026-12-01） */
+function rvTabRead() {
+  if (!RV) { rvLoad(); return true; }
+  var s = null, o = null;
+  try { s = localStorage.getItem(rvKey()); } catch (e) { return false; }
+  if (s === RV_LAST) return false;
+  RV_LAST = s;
+  if (!s) return false;                    /* 消されていたら、次の保存でいまの内容を書く */
+  try { o = JSON.parse(s); } catch (e) { return false; }
+  RV = rvMerge(RV, o);
+  RV_ITEMS = null;
+  return true;
+}
 function rvJson() { return JSON.stringify(RV, function (k, v) { return k === '_id' ? undefined : v; }); }
+/* RV_DRY＝見せるだけ。さわっていないのに描き直すとき（0時・別のタブ）は、登録待ちの予約や予約ずみの移動を
+   控えの上で行って画面に出すだけにし、保存も送信もしない。開きっぱなしの端末が勝手に書いて送ると、
+   もう1台が先に送った新しい記録を古い内容で上書きしてしまうため（2026-12-01）。本当に移すのは、本人が解き始めるとき */
+var RV_DRY = 0;
+function rvQuietly(fn) {
+  var keep = RV;
+  RV_DRY++;
+  RV = rvClean(JSON.parse(rvJson())); RV_ITEMS = null;
+  try { fn(); } finally { RV = keep; RV_ITEMS = null; RV_DRY--; }
+}
 function rvSave(push) {
   RV_ITEMS = null;
-  try { localStorage.setItem(rvKey(), rvJson()); } catch (e) {}
+  if (RV_DRY) return;
+  rvTabRead();                             /* 書く直前に、別のタブの記録と合流させる */
+  RV_ITEMS = null;
+  try { var s = rvJson(); localStorage.setItem(rvKey(), s); RV_LAST = s; } catch (e) {}
   if (push !== false) rvSchedulePush();
 }
 
@@ -112898,6 +112953,7 @@ function rvFromBase(b) {
   var s = rvNewSt();
   s.en = 1; s.box = b[0] | 0; s.due = b[1] == null ? 0 : b[1]; s.last = b[2] || 0; s.g = b[4] || 0; s.ng3 = b[5] || 0;
   s.rs = b[6] || 0; s.rn = b[7] || 0;
+  if (b[8]) s.mv = s.ad = rvDayOf(s.last);   /* 日付だけの写しから取り込んだ: その日はもう答えて箱も動いている */
   return s;
 }
 function rvIsRecog(f) { var fn = rvEnv().recog; try { return !!(fn && f && fn(f)); } catch (e) { return false; } }
@@ -112934,6 +112990,7 @@ function rvApply(s, e) {
   if (e.k === 'a') return;                 /* 解き直しは箱を動かさない（最初の回答の翌日以降の確認を残す） */
   if (!s.en) {
     if (e.k === 'n' && e.en) { s.en = 1; s.box = 0; s.ed = e.d; }
+    else if (e.k === 'r') { s.en = 1; s.box = 0; s.ed = e.d; }   /* 復習として答えた＝その端末では登録ずみだった（登録の記録がまだ届いていない） */
     else return;                           /* 初回学習したが、まだ登録していない（登録待ち） */
   }
   if (s.mv === e.d) return;                /* 同じ日に箱が動くのは1回だけ（本体と応用、2台の同時利用でも） */
@@ -113023,6 +113080,8 @@ var RV_FREE_ROUND = 30;   /* 自由復習の1回の出題数 */
 function rvFreeKey() { return rvKey() + '_free'; }
 function rvFree() { var v = null; try { v = localStorage.getItem(rvFreeKey()); } catch (e) {} return Number(v) === rvToday(); }
 function rvSetFree(on) { try { if (on) localStorage.setItem(rvFreeKey(), String(rvToday())); else localStorage.removeItem(rvFreeKey()); } catch (e) {} }
+/* 「もっと復習する」を押したとき。ノルマが残っていれば（開いたまま日付が変わった画面など）自由復習にせず、ふつうに始める */
+function rvFreeOn() { if (rvQuotaLeft() <= 0) rvSetFree(true); }
 /* 枠を使い切って出題できなかったときに呼ぶ。期限の来た問題が残っていれば自由復習に進むか聞く */
 function rvAskFree(ids) {
   if (rvFree() || rvQuotaLeft() > 0 || !rvDueIds(ids).length || typeof confirm === 'undefined') return false;
@@ -113230,7 +113289,7 @@ function rvRegrade(eid, pct) {
 /* 箱と期限をアプリ自身の保存先へ映す（既存の画面・同期がそのまま動くように） */
 function rvMirror(id) {
   var f = rvEnv().put, s = rvSt(id);
-  if (!f || !s.en) return;
+  if (RV_DRY || !f || !s.en) return;
   try {
     f(String(id), { box: s.box, due: s.due, dueMs: rvDayMs(s.due), dueYmd: rvYmd(s.due), last: s.last || rvNow(),
       lastYmd: rvYmd(rvDayOf(s.last || rvNow())), grade: s.g, pct: s.g ? RV_PCT[s.g] : null });
@@ -113239,8 +113298,16 @@ function rvMirror(id) {
 /* 回答の記録がある問題だけ映し直す（同期で合流したあとなど） */
 function rvMirrorAll() {
   rvLoad();
-  var seen = {};
-  for (var k in RV.ev) { var e = RV.ev[k]; if (e && !seen[e.i]) { seen[e.i] = 1; rvMirror(e.i); } }
+  if (RV_SYNC.wait) { RV_SYNC.mirror = true; return; }   /* クラウドの記録が届いてから（先に写すと、もう1台の新しい写しを古い箱で上書きする） */
+  var seen = {}, newer = {};
+  rvLegacy().forEach(function (x) { if (x && x.id != null && x.last) newer[String(x.id)] = rvDayOf(rvToMs(x.last)); });
+  for (var k in RV.ev) {
+    var e = RV.ev[k], id = e && String(e.i);
+    if (!e || seen[id]) continue;
+    seen[id] = 1;
+    if (newer[id] > rvDayOf(rvSt(id).last || 0)) continue;   /* 写しのほうが新しい日（もう1台の回答がまだ届いていない）なら、そのまま残す */
+    rvMirror(id);
+  }
 }
 
 /* ---------------- 移行と取り込み ----------------
@@ -113252,23 +113319,28 @@ function rvLegacy() {
   try { l = f ? (f() || []) : []; } catch (e) { l = []; }
   return l;
 }
+function rvIsDateOnly(v) { return (typeof v === 'number' && v > 0 && v <= 1e9) || /^\d{4}-\d{2}-\d{2}$/.test(String(v == null ? '' : v)); }
 function rvBaseOf(x, L) {
   var box = Math.min(L - 1, Math.max(0, x.box | 0));
   var due = rvToDay(x.due), last = rvToMs(x.last);
   if (due == null) due = (last ? rvDayOf(last) : rvToday()) + rvIv()[box];
+  /* last が日付だけ（Gimmy・Next stage・日替わり）のときは、その日はもう答えて箱も動いたものとして、その日の始まりを基準にする（9つ目の印）。
+     正午を基準にすると、午後に答えた記録があとから届いたとき、同じ回答がもう一度当たって箱が2回動く（2026-12-01） */
+  if (rvIsDateOnly(x.last)) return [box, due, last, rvDayMs(rvToDay(x.last)) - 1, 0, 0, 0, 0, 1];
   return [box, due, last, last || rvNow()];
 }
 function rvAbsorb() {
   rvLoad();
+  /* 合言葉ありで、クラウドの回答の記録（rv）がまだ届いていないうちは待つ（届いたら rvPulled が呼ぶ）。
+     取り込むのは、rv がまったく知らない問題だけ（2026-12-01）。知っている問題は rv の回答の記録が正しい。
+     以前は写しの日付が新しければ取り込んでいたので、あとから届いた回答がもう一度当たったり、正答率・③の連続が消えたりした */
+  if (RV_SYNC.wait) { RV_SYNC.absorb = true; return 0; }
   var L = rvIv().length, it = rvItems(), changed = 0;
   rvLegacy().forEach(function (x) {
     if (!x || x.id == null) return;
-    var id = String(x.id), s = it[id], lm = rvToMs(x.last);
-    if (s && s.en) {
-      if (!lm || rvDayOf(lm) <= rvDayOf(s.last || 0)) return;
-    } else if (s && s.n && lm && rvDayOf(lm) <= (s.ad | 0)) return;
+    var id = String(x.id), s = it[id];
+    if (RV.base[id] || RV.wait[id] || (s && (s.en || s.n))) return;
     RV.base[id] = rvBaseOf(x, L);
-    if (s && s.en === 0) delete RV.wait[id];
     changed++;
   });
   if (changed) rvSave();
@@ -113459,7 +113531,15 @@ function rvMerge(a, b) {
   var o = rvBlank(), k;
   o.mig = Math.min(a.mig || Infinity, b.mig || Infinity); if (!isFinite(o.mig)) o.mig = 0;
   for (k in a.ev) o.ev[k] = a.ev[k];
-  for (k in b.ev) { var x = o.ev[k], y = b.ev[k]; if (!x || (y && (y.u || 0) > (x.u || 0))) o.ev[k] = y; }
+  for (k in b.ev) {
+    var x = o.ev[k], y = b.ev[k];
+    if (!x) o.ev[k] = y;
+    else if (!y) continue;
+    /* 登録の記録（e:問題）が2台で別々にできていたら、早いほうを採る（2026-12-01）。古い端末があとから予約し直した記録を採ると、
+       先にもう1台で答えた回答が「登録前」になって捨てられ、箱が0に戻っていた。同じ登録の予約日の変更は、あとの変更を採る */
+    else if (x.k === 'e' && y.k === 'e' && x.t !== y.t) { if (y.t < x.t) o.ev[k] = y; }
+    else if ((y.u || 0) > (x.u || 0)) o.ev[k] = y;
+  }
   for (k in a.base) o.base[k] = a.base[k];
   for (k in b.base) { var p = o.base[k], q = b.base[k]; if (!p || (q && (q[3] || 0) > (p[3] || 0))) o.base[k] = q; }
   ['wait', 'seen'].forEach(function (f) {
@@ -113471,7 +113551,8 @@ function rvMerge(a, b) {
   o.cfg = (b.cfg.t || 0) > (a.cfg.t || 0) ? b.cfg : a.cfg;
   return o;
 }
-var RV_SYNC = { state: 'off', ref: null, timer: null, at: 0, busy: false, again: false, ready: null };
+/* wait＝クラウドの記録が届くのを待っている／absorb＝届いたら取り込む（rvAbsorb） */
+var RV_SYNC = { state: 'off', ref: null, timer: null, at: 0, busy: false, again: false, ready: null, wait: false, absorb: false, mirror: false };
 var RV_FB = { apiKey: 'AIzaSyASWojYpZ3KJBYG9V30Y4BmplUFORYOelw', authDomain: 'ai-english-review.firebaseapp.com',
   projectId: 'ai-english-review', storageBucket: 'ai-english-review.firebasestorage.app',
   messagingSenderId: '146537476580', appId: '1:146537476580:web:4ef3dfdf9c0969f25b17f1' };
@@ -113516,9 +113597,18 @@ function rvAdopt(remote) {
   if (changed) { rvSave(false); rvMirrorAll(); }
   return changed;
 }
+/* クラウドの記録が届いたあと、待たせていた取り込みと写しをする。届かなかったときは待ったまま（次に届いたとき） */
+function rvPulled() {
+  if (!RV_SYNC.wait) return false;
+  RV_SYNC.wait = false;
+  var n = 0;
+  if (RV_SYNC.absorb) { RV_SYNC.absorb = false; n = rvAbsorb(); }
+  if (RV_SYNC.mirror) { RV_SYNC.mirror = false; rvMirrorAll(); }
+  return n > 0;
+}
 function rvPull() {
   var sid = rvSid();
-  if (!sid) { RV_SYNC.state = 'off'; return Promise.resolve(false); }
+  if (!sid) { RV_SYNC.state = 'off'; return Promise.resolve(rvPulled()); }
   RV_SYNC.state = 'busy';
   return rvTimeout(rvDb().then(function (db) {
     RV_SYNC.ref = db.collection('reviewLists').doc(sid + '__rv_' + rvEnv().app);
@@ -113530,6 +113620,7 @@ function rvPull() {
       if (d && typeof d.json === 'string') { try { changed = rvAdopt(JSON.parse(d.json)); } catch (e) {} }
     }
     RV_SYNC.state = 'ok';
+    if (rvPulled()) changed = true;
     rvSchedulePush(300);
     return changed;
   }).catch(function () { RV_SYNC.state = 'error'; return false; });
@@ -113539,7 +113630,7 @@ function rvPull() {
    すでに予約があれば、それより遅い予約で押し戻さない（解き続けても RV_PUSH_MS ごとには送られる） */
 var RV_PUSH_MS = 30000;
 function rvSchedulePush(ms) {
-  if (!rvSid() || typeof setTimeout === 'undefined') return;
+  if (RV_DRY || !rvSid() || typeof setTimeout === 'undefined') return;
   var d = ms == null ? RV_PUSH_MS : ms, at = Date.now() + d;
   if (RV_SYNC.timer) { if (RV_SYNC.at <= at) return; clearTimeout(RV_SYNC.timer); }
   RV_SYNC.at = at;
@@ -113562,6 +113653,7 @@ function rvPush() {
     });
   }).then(function () {
     RV_SYNC.busy = false; RV_SYNC.state = 'ok';
+    if (rvPulled()) changed = true;
     if (changed) rvChanged();
     if (RV_SYNC.again) { RV_SYNC.again = false; rvSchedulePush(300); }
   }).catch(function () {
@@ -113571,15 +113663,91 @@ function rvPush() {
 }
 function rvChanged() { var f = rvEnv().onChange; if (f) { try { f(); } catch (e) {} } }
 
+/* ---------------- 同じ端末の別のタブ・日付の変わり目（2026-12-01） ----------------
+   ・別のタブが記録を書いたら（storage の知らせ・画面に戻ったとき）すぐ読み直す。
+     アプリ自身の記録は RV_ENV.tabKeys（保存キーの一覧）と RV_ENV.reload()（保存された内容を取り込む）で読み直す
+   ・開いたまま日本時間の0時をまたいだら、画面を描き直す（前の日の「30／30問」のまま始められなかった） */
+var RV_SNAP = null, RV_SHOWN = null, RV_REDRAW = null;
+function rvTabKeys() {
+  var k = rvEnv().tabKeys, l = [];
+  try { l = (typeof k === 'function' ? k() : k) || []; } catch (e) { l = []; }
+  return l;
+}
+function rvSnap() {
+  RV_SNAP = {};
+  rvTabKeys().forEach(function (k) { try { RV_SNAP[k] = localStorage.getItem(k); } catch (e) {} });
+}
+/* 本人がさわっていないときの描き直し（別のタブ・日付の変わり目）。見せるだけで保存しない。
+   RV_ENV.onTab があればそれを使う（書きかけの欄を描き直しで消さないよう、アプリが軽い描き直しを用意できる） */
+function rvRedraw() {
+  var f = rvEnv().onTab || rvEnv().onChange;
+  rvQuietly(function () {
+    if (f) { try { f(); } catch (e) {} }
+    /* やる気の記録・履歴は、この画面で読み込みずみのときだけ（初めて読むときの復元で保存してしまわないように） */
+    try { if (typeof MV_ST !== 'undefined' && MV_ST) mvRender(); } catch (e) {}
+    try { if (typeof HS_LIST !== 'undefined' && HS_LIST) hsRender(); } catch (e) {}
+  });
+  rvMarkOld();
+}
+/* 描き直せない画面（結果画面など）に前の日の数が残っていたら、そのことを書く */
+function rvMarkOld() {
+  if (typeof document === 'undefined' || !document.querySelectorAll) return;
+  var d = String(rvToday()), l = document.querySelectorAll('[data-rvday]');
+  for (var i = 0; i < l.length; i++) {
+    if (l[i].getAttribute('data-rvday') === d || l[i].getAttribute('data-rvold')) continue;
+    l[i].setAttribute('data-rvold', '1');
+    l[i].insertAdjacentHTML('afterbegin', '<div class="rv-old">日付が変わりました。下は前の日の表示です。</div>');
+  }
+}
+/* app＝アプリ自身の記録も変わった。描き直しは少しまとめる（1問で何回も知らせが届くため） */
+function rvTabSync(app) {
+  var ch = rvTabRead();
+  if (app && rvEnv().reload) { try { rvEnv().reload(); } catch (e) {} ch = true; }
+  if (!ch) return;
+  if (typeof setTimeout === 'undefined') return rvRedraw();
+  if (!RV_REDRAW) RV_REDRAW = setTimeout(function () { RV_REDRAW = null; rvRedraw(); }, 150);
+}
+function rvOnStorage(e) {
+  var k = e && e.key;
+  if (!k || k === rvKey()) rvTabSync(false);
+  if (!k || rvTabKeys().indexOf(k) >= 0) rvTabSync(true);
+}
+/* 画面に戻ったとき。裏にいるあいだ（iPhoneでは知らせが届かない）に変わっていれば読み直す。
+   控えが無い（裏で開いたまま一度も見ていなかった）ときは、変わったかどうか分からないので読み直す */
+function rvWake() {
+  var app = !RV_SNAP;
+  if (RV_SNAP) rvTabKeys().forEach(function (k) { try { if (localStorage.getItem(k) !== RV_SNAP[k]) app = true; } catch (e) {} });
+  RV_SNAP = null;
+  rvTabSync(app);
+  rvDayCheck();
+}
+function rvDayCheck() {
+  var d = rvToday();
+  if (d === RV_SHOWN) return;
+  RV_SHOWN = d;
+  RV_ITEMS = null;
+  rvRedraw();
+}
+
 /* 起動時に1回。移行 → 取り込み → 古い記録をまとめる → 同期（終わったら onChange） */
 function rvInit() {
   rvLoad();
   rvMigrate();
+  RV_SYNC.wait = !!rvSid();                /* 合言葉ありなら、取り込みはクラウドの記録が届いてから */
   rvAbsorb();
   rvCompact();
+  RV_SHOWN = rvToday();
   if (typeof document !== 'undefined' && document.addEventListener) {
-    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') rvFlush(); });
-    if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('pagehide', rvFlush);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') { rvFlush(); rvSnap(); } else rvWake();
+    });
+    if (typeof window !== 'undefined' && window.addEventListener) {
+      window.addEventListener('pagehide', function () { rvFlush(); rvSnap(); });
+      window.addEventListener('pageshow', function (e) { if (e && e.persisted) rvWake(); });
+      window.addEventListener('focus', rvDayCheck);
+      window.addEventListener('storage', rvOnStorage);
+    }
+    if (typeof setInterval !== 'undefined') { var tm = setInterval(rvDayCheck, 60000); if (tm && tm.unref) tm.unref(); }
   }
   /* Firebase をまだ読んでいないページ（表現メモ）は、ほかの部品の読み込みが先に始まるよう少し待ってから合流する */
   var G = (typeof window !== 'undefined') ? window : {}, wait = (G.firebase && G.firebase.firestore) || !rvSid() ? 0 : 1500;
@@ -113591,6 +113759,9 @@ function rvInit() {
 /* ---------------- 画面の部品 ---------------- */
 function rvEsc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 function rvLabel(id) { var f = rvEnv().label; try { return f ? (f(id) || String(id)) : String(id); } catch (e) { return String(id); } }
+/* 今日の数を書いた部品に付ける日付の印（日付が変わったあとも残っていたら、前の日の表示だと書く＝rvMarkOld） */
+function rvDayAttr() { return ' data-rvday="' + rvToday() + '"'; }
+var RV_PANEL = false;                      /* くわしい状況を開いているか（描き直しても閉じない） */
 /* 「このアプリの今日の復習：12／30問」。未消化の総数は大きく出さない（詳細の中だけ） */
 function rvBarHtml(ids) {
   rvFillWaiting(ids);
@@ -113606,7 +113777,7 @@ function rvBarHtml(ids) {
     : '今日は期限が来ている問題がありません。新しく覚える入口から進められます。') + (ah ? '<br>' + ah : '');
   else msg = '今日はあと最大 <b>' + Math.min(left, due) + '</b>' + u + '。直近でまちがえた・弱い問題を最大' + c.weak + u + '、長く待っている問題を最大' + (c.cap - c.weak) + u + 'の割合で選びます。';
   var tnote = lim < c.cap ? '<span class="rv-bar-tnote">（「今日つかう時間」で ' + lim + u + 'まで）</span>' : '';
-  return '<div class="rv-bar' + (left <= 0 ? ' rv-full' : '') + '">'
+  return '<div class="rv-bar' + (left <= 0 ? ' rv-full' : '') + '"' + rvDayAttr() + '>'
     + '<div class="rv-bar-top">このアプリの今日の復習：<b>' + done + '</b>／' + lim + u + tnote + '</div>'
     + '<div class="rv-meter"><i style="width:' + pct + '%"></i></div>'
     + '<div class="rv-bar-sub">' + msg + '</div></div>';
@@ -113617,10 +113788,10 @@ function rvDoneHtml(start, ids) {
   if (rvQuotaLeft() > 0) return '';
   var u = rvUnit(), lim = rvLimit(), due = rvDueIds(ids).length;
   var ah = due ? '' : rvAheadBtn(ids, start || 'rvChanged()');   /* 期限の来た問題を全部終えたら、予約ずみの先取り（2026-11-25） */
-  if (rvFree()) return '<div class="rv-note">今日のノルマ（' + lim + u + '）は達成ずみ。自由復習中です（+' + (rvDone() - lim) + u + '・期限の来た問題 あと' + due + u + '）。'
+  if (rvFree()) return '<div class="rv-note"' + rvDayAttr() + '>今日のノルマ（' + lim + u + '）は達成ずみ。自由復習中です（+' + (rvDone() - lim) + u + '・期限の来た問題 あと' + due + u + '）。'
     + (ah ? '<br>期限の来た問題は終わりました。' + ah : '') + '</div>';
-  return '<div class="rv-note"><b>今日のノルマ（' + lim + u + '）は達成です。</b>解説・一覧・履歴はこのまま見られます。'
-    + (due ? '<br><button type="button" class="rv-btn rv-on" onclick="rvSetFree(true);' + rvEsc(start || 'rvChanged()') + '">もっと復習する（期限の来た問題 あと' + due + u + '・ノルマは' + lim + u + 'のまま）</button>' : '')
+  return '<div class="rv-note"' + rvDayAttr() + '><b>今日のノルマ（' + lim + u + '）は達成です。</b>解説・一覧・履歴はこのまま見られます。'
+    + (due ? '<br><button type="button" class="rv-btn rv-on" onclick="rvFreeOn();' + rvEsc(start || 'rvChanged()') + '">もっと復習する（期限の来た問題 あと' + due + u + '・ノルマは' + lim + u + 'のまま）</button>' : '')
     + (ah ? '<br>' + ah : '')
     + '</div>';
 }
@@ -113665,7 +113836,7 @@ function rvPanelHtml(ids) {
   var en = all.filter(rvEnrolled).length, wait = rvWaitIds(), paused = rvPausedIds(), rel = rvRelearnIds();
   var viewed = all.filter(function (id) { return rvStage(id) === 1; }).length;
   var el = rvEnrollLimit(), rsv = rvReservedIds(), j = function (s) { return JSON.stringify(String(s)).replace(/"/g, '&quot;'); };
-  var h = '<details class="rv-panel"><summary>復習のくわしい状況・設定</summary>'
+  var h = '<details class="rv-panel"' + (RV_PANEL ? ' open' : '') + ' ontoggle="RV_PANEL=this.open"><summary>復習のくわしい状況・設定</summary>'
     + '<div class="rv-grid">'
     + '<div><b>' + due + '</b><span>期限が来ている（未消化）</span></div>'
     + '<div><b>' + en + '</b><span>復習対象</span></div>'
@@ -113729,7 +113900,7 @@ function rvUi(act, v) {
   else if (act === 'pullPerDay') rvSetCfg('pullPerDay', v | 0);
   else if (act === 'ahead') rvAheadGo(v);
   else if (act === 'enroll') rvEnrollWaiting();
-  else if (act === 'free') rvSetFree(!!v);
+  else if (act === 'free') { if (v) rvFreeOn(); else rvSetFree(false); }
   else if (act === 'detail') return rvShowDetail(v);
   rvChanged();
 }
@@ -114948,6 +115119,8 @@ function doSave(raw, force) {
   hideDupNotice();
   const memo = document.getElementById('memoInput').value.trim();
   const item = { id: Date.now(), word: word, memo: memo, rough: '', savedAt: new Date().toISOString() };
+  /* 清書ずみの語と承知のうえで残すもの。自動では消さない（2026-12-01） */
+  if (force && (findDuplicate(word) || {}).kind === 'polished') item.force = true;
   const list = getPending();
   list.unshift(item);
   setPending(list);
@@ -114995,7 +115168,7 @@ function fallbackCopy(text, done) {
   document.body.removeChild(ta);
 }
 function renderPending() {
-  const list = getPending().filter(p => !WORDS.some(w => normWord(w.word) === normWord(p.word)));
+  const list = getPending().filter(p => p.force ? !WORDS.some(w => String(w.id) === String(p.id)) : !WORDS.some(w => normWord(w.word) === normWord(p.word)));
   const cur = getPending();
   if (list.length !== cur.length) setPending(list);
   document.getElementById('pendingCount').textContent = list.length;
@@ -115005,7 +115178,7 @@ function renderPending() {
     return;
   }
   el.innerHTML = list.map(p =>
-    '<div class="pcard"><div class="pw">' + escapeHtml(p.word) + '</div>'
+    '<div class="pcard"><div class="pw">' + escapeHtml(p.word) + (p.force ? ' <small>📕 ノートにある語（重複を承知で保存）</small>' : '') + '</div>'
     + (p.rough ? '<div class="pr">' + escapeHtml(p.rough) + '<span style="font-size:0.7rem;color:#a0aec0"> ※機械翻訳の目安</span></div>' : '<div class="pr" style="color:#a0aec0">意味は清書時にClaudeが調べます</div>')
     + (p.memo ? '<div class="pm">📝 ' + escapeHtml(p.memo) + '</div>' : '')
     + (p.src === 'lyrics' && p.srcRef ? '<div class="plyr">🎵 歌詞から: ' + escapeHtml(p.srcRef) + '</div>' : '')
@@ -116250,11 +116423,11 @@ function renderReview() {
   for (;;) {
     const k = ymd(d);
     if (U.days[k]) { streak++; d.setDate(d.getDate() - 1); }
-    else if (k === TODAY_KEY) { d.setDate(d.getDate() - 1); }
+    else if (k === todayKey()) { d.setDate(d.getDate() - 1); }
     else break;
   }
   document.getElementById('streakN').textContent = streak;
-  document.getElementById('streakSub').textContent = U.days[TODAY_KEY] ? '（今日は' + U.days[TODAY_KEY] + '問）' : '（今日はまだ0問）';
+  document.getElementById('streakSub').textContent = U.days[todayKey()] ? '（今日は' + U.days[todayKey()] + '問）' : '（今日はまだ0問）';
   const heat = [], lab = [];
   for (let i = 13; i >= 0; i--) {
     const x = new Date(); x.setDate(x.getDate() - i);
