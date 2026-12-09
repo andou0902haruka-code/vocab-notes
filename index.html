@@ -116053,12 +116053,12 @@ function retryWrongPrac() {
    回数は U.stats の ok + ng（答えるたびに srsUpdate が1つ増やす。合言葉で同期ずみ）。新しい保存先は持たない */
 function solvedCount(id) { const s = statOf(id); return (s.ok | 0) + (s.ng | 0); }
 function fewestFirst(list, n) {
-  return list.map(w => ({ w: w, n: solvedCount(w.id), r: Math.random() }))
+  return list.map(w => ({ w: w, n: solvedCount(w.id) || ((window.MatomeDone && window.MatomeDone.has(w.id)) ? 1 : 0), r: Math.random() }))
     .sort((a, b) => a.n - b.n || a.r - b.r).slice(0, n).map(x => x.w);
 }
 function solvedBreakdown(list) {
   const b = { n0: 0, n1: 0, n2: 0, n5: 0 };
-  list.forEach(w => { const n = solvedCount(w.id); if (!n) b.n0++; else if (n === 1) b.n1++; else if (n < 5) b.n2++; else b.n5++; });
+  list.forEach(w => { const n = solvedCount(w.id); if (!n && (window.MatomeDone && window.MatomeDone.has(w.id))) { b.md = (b.md || 0) + 1; return; } if (!n) b.n0++; else if (n === 1) b.n1++; else if (n < 5) b.n2++; else b.n5++; });
   return b;
 }
 function renderSolvedBreak() {
@@ -116068,11 +116068,11 @@ function renderSolvedBreak() {
   const bk = solvedBreakdown(list);
   document.getElementById('testSolvedBreak').innerHTML = '<span>この範囲：</span>'
     + '<span>🆕 未解答 <b>' + bk.n0 + '</b></span><span>1回 <b>' + bk.n1 + '</b></span>'
-    + '<span>2〜4回 <b>' + bk.n2 + '</b></span><span>5回以上 <b>' + bk.n5 + '</b></span>';
+    + '<span>2〜4回 <b>' + bk.n2 + '</b></span><span>5回以上 <b>' + bk.n5 + '</b></span>' + (bk.md ? '<span>📚 まとめ学習で <b>' + bk.md + '</b></span>' : '');
 }
 function countChip(id) {
   const s = statOf(id), n = solvedCount(id);
-  return n ? '<span class="cnt-chip">🔢 ' + n + '回目→' + (n + 1) + '回目（⭕' + (s.ok | 0) + '）</span>' : '<span class="cnt-chip">🆕 はじめて</span>';
+  return n ? '<span class="cnt-chip">🔢 ' + n + '回目→' + (n + 1) + '回目（⭕' + (s.ok | 0) + '）</span>' : ((window.MatomeDone && window.MatomeDone.has(id)) ? '<span class="cnt-chip">📚 まとめ学習で解いた</span>' : '<span class="cnt-chip">🆕 はじめて</span>');
 }
 /* ---- 答えを表示したら英語を自動で読む（2026-10-14） ----
    答え合わせ／答えを表示のボタンを押した流れの中で鳴らす（iPhoneは操作の直後でないと鳴らないので setTimeout を挟まない）。
@@ -116127,7 +116127,7 @@ function startTest(genre) {
   // 今日の復習は1日ぶんに切る。落とすのは箱が高い（＝しばらく持つ）語から（dueToday はジャンルで絞り済み）
   if (T.week === 'due') list = dueToday();
   if (T.scope === 'weak') list = list.filter(w => statusOf(w.id).k === 'weak');
-  if (T.scope === 'new') { list = shuffle(list.filter(w => !solvedCount(w.id))); if (newCount()) list = list.slice(0, newCount()); }
+  if (T.scope === 'new') { list = shuffle(list.filter(w => !solvedCount(w.id) && !(window.MatomeDone && window.MatomeDone.has(w.id)))); if (newCount()) list = list.slice(0, newCount()); }
   if (T.scope === 'few') list = fewestFirst(list, newCount() || list.length);
   if (!list.length) { showToast(T.scope === 'new' ? 'この範囲に未解答の単語はありません 🎉（全部1回以上解いています）' : '出題できる単語がありません'); return; }
   if (T.scope === 'r10') list = shuffle(list).slice(0, 10);
@@ -117213,6 +117213,56 @@ if (typeof window !== 'undefined' && window.PendingInbox) window.PendingInbox.pu
   }
 })(typeof window !== 'undefined' ? window : globalThis);
 /* SNSGATE:JS:END */
+
+/* MATOME:JS:BEGIN */
+/* まとめ学習アプリで解いた問題の印（5サイト共通）。正本は .claude/skills_assets/matome/matome_done.js → inject.py で配る。
+   まとめ学習アプリ（docs_site/matome）で答え合わせした問題は、各サイトの「未解答だけ」から外す。
+   それ以外（復習箱 rv.js・今日の30問・SNSゲートの問数・学習の履歴・やる気・解いた回数）には一切触らない。
+   読むのは Firestore reviewLists/<合言葉>__matome_done の json（{v:[id…], g:[…], n:[…], d:[…], p:[…]}）。
+   合言葉が無い端末では何もしない（空のまま）。読めたら端末に控え（localStorage matome_done_cache_<サイト>）、次に開いたときはまずそれを使う。
+   印が届いて変わったら onChange の関数を呼ぶ（各サイトは数の表示を描き直す）。 */
+(function (G) {
+  if (G.MatomeDone) return;
+  var SITE = 'v';   /* inject.py がサイトの文字（v/g/n/d/p）に置き換える */
+  var KEY = 'matome_done_cache_' + SITE, URL =   /* 5サイトは同じ origin（github.io）で localStorage を共有するので、控えはサイトごと */ 'https://firestore.googleapis.com/v1/projects/ai-english-review/databases/(default)/documents/reviewLists/';
+  var API = 'AIzaSyASWojYpZ3KJBYG9V30Y4BmplUFORYOelw';
+  var set = {}, at = 0, busy = false;
+  function sid() { var v = null; try { v = localStorage.getItem('aien_sync_id'); } catch (e) {} return (v && v !== '__none__') ? v : null; }
+  function load() {
+    set = {}; at = 0;
+    try {
+      var c = JSON.parse(localStorage.getItem(KEY) || 'null');
+      if (c && c.sid && c.sid === sid() && c.site === SITE && Array.isArray(c.ids)) { c.ids.forEach(function (i) { set[String(i)] = 1; }); at = c.at || 0; }
+    } catch (e) {}
+  }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify({ sid: sid(), site: SITE, at: at, ids: Object.keys(set) })); } catch (e) {} }
+  function has(id) { return !!set[String(id)]; }
+  function refresh() {
+    var id = sid();
+    if (!id || typeof fetch !== 'function' || busy) return Promise.resolve(false);
+    busy = true;
+    return fetch(URL + encodeURIComponent(id + '__matome_done') + '?key=' + API, { cache: 'no-store' })
+      .then(function (r) { if (r.status === 404) return null; if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function (d) {
+        var json = d && d.fields && d.fields.json && d.fields.json.stringValue, o = json ? JSON.parse(json) : {};
+        var ids = (o && o[SITE]) || [], before = JSON.stringify(Object.keys(set).sort());
+        set = {}; ids.forEach(function (i) { set[String(i)] = 1; }); at = Date.now(); save();
+        busy = false;
+        var changed = before !== JSON.stringify(Object.keys(set).sort());
+        if (changed) subs.forEach(function (f) { try { f(); } catch (e) {} });
+        return changed;
+      }).catch(function () { busy = false; return false; });
+  }
+  var subs = [];
+  load();
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    refresh();
+    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && Date.now() - at > 60000) refresh(); });
+  }
+  G.MatomeDone = { has: has, refresh: refresh, count: function () { return Object.keys(set).length; }, onChange: function (f) { subs.push(f); }, reload: load, site: SITE };
+})(typeof window !== 'undefined' ? window : this);
+(function () { var f = function () { try { (renderSolvedBreak)(); } catch (e) {} }; window.MatomeDone.onChange(f); if (window.MatomeDone.count()) setTimeout(f, 0); })();
+/* MATOME:JS:END */
 </script>
 </body>
 </html>
