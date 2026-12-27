@@ -46,6 +46,8 @@
     --lyr-bg: #fae8ff;
     --det: #0f766e;
     --det-bg: #dff5f1;
+    --movie: #b45309;
+    --movie-bg: #fef3c7;
   }
   * { box-sizing: border-box; }
   body {
@@ -186,6 +188,9 @@
   .tag.src-lyr { background: var(--lyr-bg); color: var(--lyr); }
   .tag.src-det { background: var(--det-bg); color: var(--det); }
   .w-src.det { color: var(--det); }
+  .tag.src-movie { background: var(--movie-bg); color: var(--movie); }
+  .w-src.movie { color: var(--movie); }
+  .mini .mnote.movie { color: var(--movie); }
   .mini .mnote.det { color: var(--det); }
   .w-src.lyr { color: var(--lyr); }
   .mini .mnote.lyr { color: var(--lyr); }
@@ -748,7 +753,8 @@
       <li><b>🌐 調べて</b>… テーマを決めて複数のサイトを調べ、<code>/phrase-research</code> で取り込んだ単語。カードにテーマと調べたサイトのリンクが付く。こちらも一覧のボタンで絞り込めて、テストの出題範囲で選べる</li>
       <li><b>📷 写真から</b>… SNS・アプリのスクショなど、英語と日本語訳が載った写真から <code>/photo-phrase-add</code> で取り込んだ単語。カードに「📷 写真から」と出典（投稿者・フォルダ名・画像名）が付く。こちらも一覧のボタンで絞り込めて、テストの出題範囲で選べる</li>
       <li><b>🥝 redkiwiから</b>… 英語学習アプリ Red Kiwi のスクショから取り込んだ単語・表現。カードに「🥝 redkiwiから」と付く</li>
-      <li><b>ジャンル</b>… 🔁 今日の復習と ✍️ テストの上のボタンで、<b>💼 Bizmate／🌐 ネット／📱 Speak／🥝 Red Kiwi／🎅 Santa／📘 駿台単語／✍️ 自分で</b>に絞れる（両方のタブで同じ選択が効く）。週まとめ・お気に入りから始めたテストはジャンルに関係なく全部出る</li>
+      <li><b>🎬 映画から</b>… 映画を見ながら選んだ単語・表現。カードに「🎬 映画から」と作品名・元のセリフが付く</li>
+      <li><b>ジャンル</b>… 🔁 今日の復習と ✍️ テストの上のボタンで、<b>💼 Bizmate／🌐 ネット／📱 Speak／🥝 Red Kiwi／🎵 歌詞／🎅 Santa／📘 駿台単語／🦉 DET／🎬 映画／✍️ 自分で</b>に絞れる（両方のタブで同じ選択が効く）。週まとめ・お気に入りから始めたテストはジャンルに関係なく全部出る</li>
     </ol>
   </details>
 
@@ -117131,15 +117137,18 @@ function updateWebOnlyBtn() {
 function isPhotoWord(w) { return !!(w && w.src === 'photo'); }
 /* アプリ名が出典（srcFrom が「アプリ〜」）のものは「📱 アプリ〜から」と出す */
 function isAppPhotoWord(w) { return isPhotoWord(w) && /^アプリ/.test(String(w.srcFrom || '')); }
+/* 映画を見ながら選んだもの（srcFrom が「映画『作品名』」・srcRef が "作品名 (年)/元のセリフ"）は「🎬 映画から」（2026-12-28） */
+function isMovieWord(w) { return isPhotoWord(w) && /^映画/.test(String(w.srcFrom || '').trim()); }
 function photoWords() { return WORDS.filter(isPhotoWord); }
 function photoFilterOn() { return !!PREFS.photoOnly && photoWords().length > 0; }
 function photoSrcLabel(w) {
+  if (isMovieWord(w)) return [w.srcFrom, String(w.srcRef || '').replace(/^[^\/]*(\/|$)/, '')].map(s => String(s || '').trim()).filter(Boolean).join(' ・ ');
   return [w.srcFrom, ...String(w.srcRef || '').split('/')].map(s => String(s || '').trim()).filter(Boolean).join(' ・ ');
 }
 function photoSrcHtml(w) {
   if (!isPhotoWord(w)) return '';
   const label = photoSrcLabel(w);
-  return label ? '<div class="w-src photo">出典: ' + escapeHtml(label) + '</div>' : '';
+  return label ? '<div class="w-src ' + (isMovieWord(w) ? 'movie' : 'photo') + '">出典: ' + escapeHtml(label) + '</div>' : '';
 }
 function updatePhotoOnlyBtn() {
   const btn = document.getElementById('photoOnlyBtn');
@@ -117158,11 +117167,13 @@ function isRedKiwiWord(w) {
 }
 function photoTagHtml(w) {
   if (!isPhotoWord(w)) return '';
+  if (isMovieWord(w)) return '<span class="tag src-movie">🎬 映画から</span>';
   if (isRedKiwiWord(w)) return '<span class="tag src-kiwi">🥝 redkiwiから</span>';
   return '<span class="tag src-photo">' + (isAppPhotoWord(w) ? '📱 ' + escapeHtml(w.srcFrom) + 'から' : '📷 写真から') + '</span>';
 }
 function photoMiniHtml(w) {
   if (!isPhotoWord(w)) return '';
+  if (isMovieWord(w)) return '<span class="mnote movie" title="映画から">🎬 映画</span>';
   if (isRedKiwiWord(w)) return '<span class="mnote kiwi" title="redkiwiから">🥝 redkiwi</span>';
   return '<span class="mnote photo" title="写真から">' + (isAppPhotoWord(w) ? '📱 ' + escapeHtml(w.srcFrom) : '📷 写真') + '</span>';
 }
@@ -117199,6 +117210,7 @@ function detMiniHtml(w) { return isDetWord(w) ? '<span class="mnote det" title="
      santa 🎅 Santa      … src:"note" で srcRef が「Santa/…」（2026-11-12）
      sundai 📘 駿台単語  … src:"note" で srcRef が「駿台単語/…」（2026-11-12）
      det   🦉 DET        … src:"det"（DET対策サイトの☆から・2026-12-01）
+     movie 🎬 映画       … src:"photo" で srcFrom が「映画『作品名』」（映画を見ながら選んだもの・2026-12-28）
      self  ✍️ 自分で     … src なし（📕 単語タブで自分で打ち込んで清書したもの）
    どれにも入らないもの（Bizmate 以外のノート・ほかの写真）は「すべて」でだけ出る。
    週まとめ・お気に入りから始めたテストはジャンルを見ない（その一覧をそのまま出す）。 */
@@ -117212,6 +117224,7 @@ const GENRES = [
   { k: 'santa', nm: '🎅 Santa' },
   { k: 'sundai', nm: '📘 駿台単語' },
   { k: 'det',   nm: '🦉 DET' },
+  { k: 'movie', nm: '🎬 映画' },
   { k: 'self',  nm: '✍️ 自分で' }
 ];
 const GENRE_KEY = 'vocabNote_genre';
@@ -117224,6 +117237,7 @@ function genreOf(w) {
   if (w.src === 'web') return 'web';
   if (isLyricsWord(w)) return 'lyrics';
   if (isDetWord(w)) return 'det';
+  if (isMovieWord(w)) return 'movie';   // speak・kiwi より先（元のセリフに speak が入っていることがある）
   if (isRedKiwiWord(w)) return 'kiwi';
   if (w.src === 'photo' && /speak/i.test(String(w.srcFrom || '') + ' ' + String(w.srcRef || ''))) return 'speak';
   return null;
@@ -117273,7 +117287,7 @@ function wordCardHtml(w, opts) {
     + lyricsTagHtml(w)
     + detTagHtml(w)
     + (s.ok + s.ng ? '<span class="tag">正答 ' + s.ok + '/' + (s.ok + s.ng) + '</span>' : '')
-    + (w.tags || []).map(t => '<span class="tag">' + escapeHtml(t) + '</span>').join('') + '</div>';
+    + (w.tags || []).filter(t => !(t === '映画' && isMovieWord(w))).map(t => '<span class="tag">' + escapeHtml(t) + '</span>').join('') + '</div>';
   if (isNoteWord(w) && w.srcRef) h += '<div class="w-src">出典: ' + escapeHtml(noteSrcLabel(w)) + '</div>';
   h += webSrcHtml(w);
   h += photoSrcHtml(w);
